@@ -1,0 +1,41 @@
+name: Send a test notification
+
+on:
+  schedule:
+    # Wakes 3 times an hour. sender/send.mjs decides whether one is due.
+    - cron: "13,33,53 * * * *"
+  workflow_dispatch: # the "Run workflow" button: always sends
+
+permissions:
+  contents: write # to add lines to sends.csv
+
+concurrency:
+  group: send
+  cancel-in-progress: false
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main # always the newest sends.csv
+      - name: Send if one is due
+        run: node sender/send.mjs
+        env:
+          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+          IPHONE_CODE: ${{ secrets.IPHONE_CODE }}
+          PIXEL_CODE: ${{ secrets.PIXEL_CODE }}
+          SUBJECT: ${{ github.server_url }}/${{ github.repository }}
+          BY_HAND: ${{ github.event_name == 'workflow_dispatch' }}
+          LAST_DAY: "2027-01-15" # nothing is sent by the timer after this day
+      - name: Save what was sent
+        if: always()
+        run: |
+          git add sends.csv
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Record a send"
+          git push origin HEAD:main
