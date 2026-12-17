@@ -2,27 +2,26 @@ name: Send a test notification
 
 on:
   schedule:
-    # Wakes 3 times an hour. sender/send.mjs decides whether one is due.
+    # GitHub's timer often skips. So one wake-up keeps checking for hours.
     - cron: "13,33,53 * * * *"
-  workflow_dispatch: # the "Run workflow" button: always sends
+  workflow_dispatch: # the "Run workflow" button: sends once, right away
 
 permissions:
   contents: write # to add lines to sends.csv
 
 concurrency:
-  group: send
+  group: send-${{ github.event_name }} # a hand run never waits for a timer run
   cancel-in-progress: false
 
 jobs:
   send:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 345
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main # always the newest sends.csv
-      - name: Send if one is due
-        run: node sender/send.mjs
+      - name: Send whenever one is due
         env:
           PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
           IPHONE_CODE: ${{ secrets.IPHONE_CODE }}
@@ -30,12 +29,25 @@ jobs:
           SUBJECT: ${{ github.server_url }}/${{ github.repository }}
           BY_HAND: ${{ github.event_name == 'workflow_dispatch' }}
           LAST_DAY: "2027-01-15" # nothing is sent by the timer after this day
-      - name: Save what was sent
-        if: always()
         run: |
-          git add sends.csv
-          if git diff --cached --quiet; then exit 0; fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Record a send"
-          git push origin HEAD:main
+          while true; do
+            git pull -q --rebase origin main || true # try again next time
+            result=0
+            node sender/send.mjs || result=$?
+            git add sends.csv
+            if ! git diff --cached --quiet; then
+              git commit -q -m "Record a send"
+              git push -q origin HEAD:main || { git pull -q --rebase origin main; git push -q origin HEAD:main; }
+            fi
+            if [ "$result" -ne 0 ]; then exit "$result"; fi
+            if [ "$BY_HAND" = "true" ]; then exit 0; fi
+            # Stop for the night, after the last day, or after 5 and a half hours.
+            hour=$((10#$(TZ=America/New_York date +%H)))
+            today=$(TZ=America/New_York date +%F)
+            if [ "$hour" -ge 21 ] || [ "$hour" -lt 3 ]; then exit 0; fi
+            if [[ "$today" > "$LAST_DAY" ]]; then exit 0; fi
+            if [ "$SECONDS" -ge 19800 ]; then exit 0; fi
+            sleep 300
+          done
